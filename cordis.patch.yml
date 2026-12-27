@@ -1,0 +1,14 @@
+- insert:
+    - id: local-voice-input-compat
+      name: '@local/dsh-voice-input-compat'
+# Select the local recognizer at composition time, never from an activation
+# callback. A settings write during activation would recursively enter HMR.
+- id: speech-to-text
+  name: '@deepseek-ai/dsh-experimental-speech-to-text'
+  config:
+    defaultProvider: sensevoice-local
+    autoOrder: [sensevoice-local]
+    language: auto
+- id: speech-to-text-deepseek
+  name: '@deepseek-ai/dsh-speech-to-text-deepseek'
+  disabled: true

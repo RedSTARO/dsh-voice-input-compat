@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "title": "Voice input compatibility (local only)",
+    "description": "Requires Voice input. Click the microphone to record in the composer. Only SenseVoice on the DSH host transcribes your audio. Use trusted HTTPS for remote access. Disabling this bundle restores the previous routing, which may use cloud recognition."
+  },
+  "ui": {
+    "https": "Use trusted HTTPS to enable the microphone.",
+    "service": "Local recognition failed. Check Voice input settings.",
+    "missing": "SenseVoice was not found. Check that the local recognizer is enabled in Voice input.",
+    "blocked": "Local dictation failed. Restart DSH.",
+    "dictateLocal": "Dictate · Local SenseVoice",
+    "localOnly": "Only SenseVoice on the DSH host is used. No cloud fallback. Language changes apply to this page only.",
+    "autoLocal": "Automatic (local only)",
+    "autoHelp": "Automatic mode uses local SenseVoice only."
+  }
+}
