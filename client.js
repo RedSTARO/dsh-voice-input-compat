@@ -2,25 +2,31 @@
 window.__ModuleLoader__.load({
   id: "@local/dsh-voice-input-compat",
   factory(require) {
-const LOCAL_ID = 'sensevoice-local';
+const ACCEL_ID = 'local-voice-input-compat-sensevoice-vulkan';
+const ACCEL_NAME = 'SenseVoiceSmall (Vulkan GPU)';
 
 function localProvider(catalog) {
-  return catalog?.providers.find(item => item.id === LOCAL_ID && item.location === 'host-local');
+  // The remote pins by id alone. Do not dispatch if that id is ambiguous.
+  if (!Array.isArray(catalog?.providers)) return;
+  const matches = catalog.providers.filter(item => item?.id === ACCEL_ID);
+  const provider = matches[0];
+  if (matches.length === 1 && provider.name === ACCEL_NAME && provider.location === 'host-local'
+      && Array.isArray(provider.languages) && provider.languages.includes('auto')
+      && provider.preparation?.phase === 'ready') return provider;
 }
 
 function providerFor({ connected, catalog }) {
   if (!connected || !catalog) return null;
-  const provider = localProvider(catalog);
-  return ['ready', 'standby', 'waking'].includes(provider?.preparation.phase) ? provider : null;
+  return localProvider(catalog) ?? null;
 }
 
-function localFailure() {
-  return { ok: false, error: { code: 'speech/transcription-failed', details: { code: 'service-error' } } };
+function localFailure(code = 'service-error') {
+  return { ok: false, error: { code: 'speech/transcription-failed', details: { code } } };
 }
 
 // One preference per page, shared by all official voice surfaces. Do not
 // write Host settings (which can re-enter HMR) or expose a stale cloud selection.
-function localVoiceActions(actions, preferences) {
+function localVoiceActions(actions, preferences, isCurrent = () => true) {
   const source = actions.hooks.speechReadiness;
   let previous, previousPrefs, current;
   const getSnapshot = () => {
@@ -28,10 +34,10 @@ function localVoiceActions(actions, preferences) {
     if (previous === raw && previousPrefs === prefs) return current;
     previous = raw; previousPrefs = prefs;
     const provider = localProvider(raw.catalog);
-    const language = prefs.language ?? raw.catalog?.selection.language;
+    const language = prefs.language ?? raw.catalog?.selection?.language;
     current = !raw.catalog ? raw : { ...raw, catalog: {
       ...raw.catalog, providers: provider ? [provider] : [],
-      selection: { providerId: LOCAL_ID, mode: prefs.mode,
+      selection: { providerId: ACCEL_ID, mode: prefs.mode,
         language: provider?.languages.includes(language) ? language : 'auto' },
     } };
     return current;
@@ -46,16 +52,23 @@ function localVoiceActions(actions, preferences) {
       },
     } },
     configure: async patch => {
-      if (patch.providerId !== undefined && !['auto', LOCAL_ID].includes(patch.providerId)) throw new Error('service');
+      if (!isCurrent()) throw new Error('service');
+      if (patch.providerId !== undefined && !['auto', ACCEL_ID].includes(patch.providerId)) throw new Error('service');
       const provider = localProvider(getSnapshot().catalog);
       if (patch.language !== undefined && !provider?.languages.includes(patch.language)) throw new Error('service');
       preferences.set(patch);
     },
     transcribe: async (request, signal) => {
-      if (!providerFor(getSnapshot()) || request.providerId !== LOCAL_ID || signal.aborted) return localFailure();
-      const result = await actions.transcribe({ ...request, providerId: LOCAL_ID }, signal);
-      // These codes would offer cloud sign-in, billing or a provider switch in VoiceInput.
-      if (!result.ok && ['sign-in-required', 'api-key-invalid', 'quota-exceeded', 'service-unavailable'].includes(result.error?.details?.code)) {
+      if (!isCurrent() || request?.providerId !== ACCEL_ID || signal?.aborted !== false
+        || !providerFor(getSnapshot())?.languages.includes(request.language ?? 'auto')) return localFailure();
+      let result;
+      try { result = await actions.transcribe({ ...request, providerId: ACCEL_ID }, signal); }
+      catch { return localFailure(); }
+      if (!isCurrent() || signal.aborted) return localFailure();
+      if (!result?.ok && result?.error?.code === 'speech/invalid-audio') return localFailure('invalid-audio');
+      // Unclassified errors and provider switching guidance are not actionable here.
+      if (!result?.ok && (result?.error?.code !== 'speech/transcription-failed'
+        || !['invalid-audio', 'timeout', 'rate-limited'].includes(result.error?.details?.code))) {
         return localFailure();
       }
       return result;
@@ -88,28 +101,37 @@ const BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle';
 // Leave recording, microphone selection, draft edits and their lifetimes to DSH.
 function followVoice(slots, name, key, preferences, guard, wrap) {
   return slots.inject(name, () => {
-    let source, remove;
+    let source, remove, disposed = false;
     function sync() {
+      if (disposed) return;
       const next = slots.entries(name).find(entry => entry.module === VENDOR && entry.locale === 'voice-input'
-        && entry.options.key === key && typeof entry.inject === 'function' && typeof entry.component === 'function');
+        && entry.options?.key === key);
       if (next === source) return;
-      remove?.();
       source = next;
+      remove?.();
       remove = undefined;
       if (next) {
         // Single and keyed slots fall through on a render failure. Never fall
         // through to unfiltered speech actions, even with a stale Host catalog.
         const protect = slots.register({ name, key, priority: -74, locale: NS,
           registrant: `${NS}:local-guard` }, guard);
-        const release = slots.register({ name, key, priority: -75, locale: next.locale,
-          inject: (...args) => localVoiceActions(next.inject(...args), preferences),
+        // Slot notifications are microtask-batched. An old recording can finish
+        // after the entry left but before sync() or React cleanup runs.
+        let release, live = true;
+        const isCurrent = () => live && slots.entries(name).includes(next);
+        remove = () => {
+          live = false;
+          try { release?.(); } finally { protect(); }
+        };
+        if (typeof next.inject !== 'function' || typeof next.component !== 'function') return;
+        release = slots.register({ name, key, priority: -75, locale: next.locale,
+          inject: (...args) => localVoiceActions(next.inject(...args), preferences, isCurrent),
           registrant: `${NS}:sensevoice` }, wrap ? wrap(next.component) : next.component);
-        remove = () => { release(); protect(); };
       }
     }
     sync();
     const unsubscribe = slots.subscribe(name, sync);
-    return () => { unsubscribe(); remove?.(); };
+    return () => { disposed = true; unsubscribe(); remove?.(); };
   });
 }
 
@@ -117,8 +139,11 @@ function followVoice(slots, name, key, preferences, guard, wrap) {
 function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
   return (key, args) => {
     if (key === 'unavailable' && secure === false) return tr('https');
+    if (key === 'start') return tr('startGpu');
     if (key === 'dictate') return tr('dictateLocal');
     if (key === 'failure.service-error') return tr('service');
+    if (key === 'setupPrompt.unavailableBody' && secure !== false) return tr('missing');
+    if (key === 'local') return tr('localOnly');
     if (key === 'providerAuto') return tr('autoLocal');
     if (key === 'selection.autoHelp') return tr('autoHelp');
     return t(key, args);
@@ -142,13 +167,13 @@ function voicePlugin(React, dictionaries) {
         VoicePreparation => function LocalSettings(props) {
           const missing = props.useSpeechReadiness(state => state.connected && !!state.catalog && !state.catalog.providers.length);
           if (missing) return h('p', { role: 'alert' }, tr('missing'));
-          return h(React.Fragment, null, h('p', { role: 'status' }, tr('localOnly')), official(VoicePreparation, props));
+          return official(VoicePreparation, props);
         });
       followVoice(ctx.slots, 'plugins.bundle.activation', BUNDLE, preferences, guard);
     },
   };
 }
 
-    return voicePlugin(require('react'), {"en":{"https":"Use trusted HTTPS to enable the microphone.","service":"Local recognition failed. Check Voice input settings.","missing":"SenseVoice was not found. Check that the local recognizer is enabled in Voice input.","blocked":"Local dictation failed. Restart DSH.","dictateLocal":"Dictate · Local SenseVoice","localOnly":"Only SenseVoice on the DSH host is used. No cloud fallback. Language changes apply to this page only.","autoLocal":"Automatic (local only)","autoHelp":"Automatic mode uses local SenseVoice only."},"zh":{"https":"请用可信 HTTPS 访问以启用麦克风。","service":"本地识别失败，请检查「语音输入」设置。","missing":"未找到 SenseVoice。请检查「语音输入」中的本地识别组件是否已开启。","blocked":"本地听写异常，请重启 DSH。","dictateLocal":"听写 · 本地 SenseVoice","localOnly":"仅使用 DSH 主机上的 SenseVoice，不会回退到云端。识别语言的更改仅在当前页面有效。","autoLocal":"自动（仅限本地）","autoHelp":"自动模式也只用本地 SenseVoice。"}});
+    return voicePlugin(require('react'), {"en":{"https":"Use trusted HTTPS to enable the microphone.","service":"GPU transcription failed. Record again. If it persists, check host authorization, memory and Vulkan.","missing":"SenseVoice GPU is unavailable. Check the host connection and GPU authorization, then reload Voice input compatibility.","blocked":"Local dictation failed. Restart DSH.","dictateLocal":"Dictate · DSH host GPU","startGpu":"Start recording (DSH host GPU)","localOnly":"Every recording uses the DSH host’s Vulkan GPU. There is no CPU or cloud fallback. Language changes apply to this page only.","autoLocal":"Automatic (host GPU only)","autoHelp":"Automatic mode also uses only SenseVoice on the DSH host GPU."},"zh":{"https":"请用可信 HTTPS 访问以启用麦克风。","service":"GPU 识别失败，请重新录音。若仍失败，请检查主机授权、内存和 Vulkan。","missing":"未连接到 DSH 主机的 SenseVoice GPU。请检查主机连接和 GPU 引擎授权，再重载语音兼容助手。","blocked":"本地听写异常，请重启 DSH。","dictateLocal":"听写 · DSH 主机 GPU","startGpu":"开始录音（DSH 主机 GPU）","localOnly":"所有录音只用 DSH 主机的 Vulkan GPU 识别。失败时不转至 CPU 或云端。语言更改仅在当前页面有效。","autoLocal":"自动（仅主机 GPU）","autoHelp":"自动模式也只用 DSH 主机的 SenseVoice GPU。"}});
   },
 });

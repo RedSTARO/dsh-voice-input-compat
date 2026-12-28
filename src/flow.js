@@ -1,22 +1,28 @@
-export const LOCAL_ID = 'sensevoice-local';
+export const ACCEL_ID = 'local-voice-input-compat-sensevoice-vulkan';
+export const ACCEL_NAME = 'SenseVoiceSmall (Vulkan GPU)';
 
 function localProvider(catalog) {
-  return catalog?.providers.find(item => item.id === LOCAL_ID && item.location === 'host-local');
+  // The remote pins by id alone. Do not dispatch if that id is ambiguous.
+  if (!Array.isArray(catalog?.providers)) return;
+  const matches = catalog.providers.filter(item => item?.id === ACCEL_ID);
+  const provider = matches[0];
+  if (matches.length === 1 && provider.name === ACCEL_NAME && provider.location === 'host-local'
+      && Array.isArray(provider.languages) && provider.languages.includes('auto')
+      && provider.preparation?.phase === 'ready') return provider;
 }
 
 export function providerFor({ connected, catalog }) {
   if (!connected || !catalog) return null;
-  const provider = localProvider(catalog);
-  return ['ready', 'standby', 'waking'].includes(provider?.preparation.phase) ? provider : null;
+  return localProvider(catalog) ?? null;
 }
 
-function localFailure() {
-  return { ok: false, error: { code: 'speech/transcription-failed', details: { code: 'service-error' } } };
+function localFailure(code = 'service-error') {
+  return { ok: false, error: { code: 'speech/transcription-failed', details: { code } } };
 }
 
 // One preference per page, shared by all official voice surfaces. Do not
 // write Host settings (which can re-enter HMR) or expose a stale cloud selection.
-export function localVoiceActions(actions, preferences) {
+export function localVoiceActions(actions, preferences, isCurrent = () => true) {
   const source = actions.hooks.speechReadiness;
   let previous, previousPrefs, current;
   const getSnapshot = () => {
@@ -24,10 +30,10 @@ export function localVoiceActions(actions, preferences) {
     if (previous === raw && previousPrefs === prefs) return current;
     previous = raw; previousPrefs = prefs;
     const provider = localProvider(raw.catalog);
-    const language = prefs.language ?? raw.catalog?.selection.language;
+    const language = prefs.language ?? raw.catalog?.selection?.language;
     current = !raw.catalog ? raw : { ...raw, catalog: {
       ...raw.catalog, providers: provider ? [provider] : [],
-      selection: { providerId: LOCAL_ID, mode: prefs.mode,
+      selection: { providerId: ACCEL_ID, mode: prefs.mode,
         language: provider?.languages.includes(language) ? language : 'auto' },
     } };
     return current;
@@ -42,16 +48,23 @@ export function localVoiceActions(actions, preferences) {
       },
     } },
     configure: async patch => {
-      if (patch.providerId !== undefined && !['auto', LOCAL_ID].includes(patch.providerId)) throw new Error('service');
+      if (!isCurrent()) throw new Error('service');
+      if (patch.providerId !== undefined && !['auto', ACCEL_ID].includes(patch.providerId)) throw new Error('service');
       const provider = localProvider(getSnapshot().catalog);
       if (patch.language !== undefined && !provider?.languages.includes(patch.language)) throw new Error('service');
       preferences.set(patch);
     },
     transcribe: async (request, signal) => {
-      if (!providerFor(getSnapshot()) || request.providerId !== LOCAL_ID || signal.aborted) return localFailure();
-      const result = await actions.transcribe({ ...request, providerId: LOCAL_ID }, signal);
-      // These codes would offer cloud sign-in, billing or a provider switch in VoiceInput.
-      if (!result.ok && ['sign-in-required', 'api-key-invalid', 'quota-exceeded', 'service-unavailable'].includes(result.error?.details?.code)) {
+      if (!isCurrent() || request?.providerId !== ACCEL_ID || signal?.aborted !== false
+        || !providerFor(getSnapshot())?.languages.includes(request.language ?? 'auto')) return localFailure();
+      let result;
+      try { result = await actions.transcribe({ ...request, providerId: ACCEL_ID }, signal); }
+      catch { return localFailure(); }
+      if (!isCurrent() || signal.aborted) return localFailure();
+      if (!result?.ok && result?.error?.code === 'speech/invalid-audio') return localFailure('invalid-audio');
+      // Unclassified errors and provider switching guidance are not actionable here.
+      if (!result?.ok && (result?.error?.code !== 'speech/transcription-failed'
+        || !['invalid-audio', 'timeout', 'rate-limited'].includes(result.error?.details?.code))) {
         return localFailure();
       }
       return result;

@@ -1,16 +1,17 @@
 {
   "meta": {
     "title": "Voice input compatibility (local only)",
-    "description": "Requires Voice input. Click the microphone to record in the composer. Only SenseVoice on the DSH host transcribes your audio. Use trusted HTTPS for remote access. Disabling this bundle restores the previous routing, which may use cloud recognition."
+    "description": "Requires Voice input and an authorized SenseVoice Vulkan GPU worker on the DSH host. All recordings use this worker. Recognition stops if the GPU is unavailable. Use trusted HTTPS for remote access. Disabling this bundle restores previous routing, which may use the cloud."
   },
   "ui": {
     "https": "Use trusted HTTPS to enable the microphone.",
-    "service": "Local recognition failed. Check Voice input settings.",
-    "missing": "SenseVoice was not found. Check that the local recognizer is enabled in Voice input.",
+    "service": "GPU transcription failed. Record again. If it persists, check host authorization, memory and Vulkan.",
+    "missing": "SenseVoice GPU is unavailable. Check the host connection and GPU authorization, then reload Voice input compatibility.",
     "blocked": "Local dictation failed. Restart DSH.",
-    "dictateLocal": "Dictate · Local SenseVoice",
-    "localOnly": "Only SenseVoice on the DSH host is used. No cloud fallback. Language changes apply to this page only.",
-    "autoLocal": "Automatic (local only)",
-    "autoHelp": "Automatic mode uses local SenseVoice only."
+    "dictateLocal": "Dictate · DSH host GPU",
+    "startGpu": "Start recording (DSH host GPU)",
+    "localOnly": "Every recording uses the DSH host’s Vulkan GPU. There is no CPU or cloud fallback. Language changes apply to this page only.",
+    "autoLocal": "Automatic (host GPU only)",
+    "autoHelp": "Automatic mode also uses only SenseVoice on the DSH host GPU."
   }
 }

@@ -3,8 +3,8 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Keep the built-in DSH Voice input recorder and transcribe only with SenseVoice on the DSH host.",
-  "engines": { "dsh": "^0.3.0-rc.2" },
+  "description": "Keep the built-in DSH Voice input recorder and transcribe exclusively with the DSH host's SenseVoice Vulkan GPU worker.",
+  "engines": { "dsh": "^0.3.0-rc.2 || 0.4.0-rc.1" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -12,7 +12,7 @@
     "./icon": "./icon.svg"
   },
   "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "src", "test", "build.mjs"],
-  "scripts": { "build": "node build.mjs", "test": "node --test test/*.test.mjs" },
+  "scripts": { "build": "node build.mjs", "test": "node build.mjs --check && node --test test/*.test.mjs" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

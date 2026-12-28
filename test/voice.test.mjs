@@ -4,18 +4,18 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { providerFor, localVoiceActions, voicePreferences } from '../src/flow.js';
+import { ACCEL_ID, ACCEL_NAME, providerFor, localVoiceActions, voicePreferences } from '../src/flow.js';
 import { followVoice, localVoiceText } from '../src/plugin.js';
 
 const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 const officialPackage = '@deepseek-ai/dsh-experimental-client-ui-voice-input';
 const activity = 'conversation.input.activity';
 const catalog = {
-  providers: [{ id: 'sensevoice-local', name: 'SenseVoice', location: 'host-local', languages: ['auto', 'zh', 'en'], preparation: { phase: 'standby' } }],
-  selection: { providerId: 'sensevoice-local', language: 'zh' }, maxDurationSeconds: 2, maxAudioBytes: 65536,
+  providers: [{ id: ACCEL_ID, name: ACCEL_NAME, location: 'host-local', languages: ['auto', 'zh', 'en'], preparation: { phase: 'ready' } }],
+  selection: { providerId: ACCEL_ID, language: 'zh' }, maxDurationSeconds: 2, maxAudioBytes: 65536,
 };
 const ready = { connected: true, catalog };
-const request = { providerId: 'sensevoice-local', language: 'zh', audioBase64: 'test' };
+const request = { providerId: ACCEL_ID, language: 'zh', audioBase64: 'test' };
 const voice = { ok: true, value: { text: '你好' } };
 
 function staleHost() {
@@ -43,19 +43,20 @@ test('composer, settings and activation share a local-only catalog without re-en
   const initial = source.getSnapshot();
   assert.equal(initial, source.getSnapshot());
   assert.deepEqual(initial.catalog.providers, catalog.providers);
-  assert.deepEqual(initial.catalog.selection, { mode: 'explicit', providerId: 'sensevoice-local', language: 'auto' });
+  assert.deepEqual(initial.catalog.selection, { mode: 'explicit', providerId: ACCEL_ID, language: 'auto' });
   assert.equal(initial.catalog.maxDurationSeconds, catalog.maxDurationSeconds);
   assert.equal(initial.catalog.maxAudioBytes, catalog.maxAudioBytes);
   let changes = 0;
   const off = source.subscribe(() => changes++);
   await settings.configure({ providerId: 'auto' });
-  assert.deepEqual(source.getSnapshot().catalog.selection, { mode: 'auto', providerId: 'sensevoice-local', language: 'auto' });
-  await settings.configure({ providerId: 'sensevoice-local', language: 'zh' });
+  assert.deepEqual(source.getSnapshot().catalog.selection, { mode: 'auto', providerId: ACCEL_ID, language: 'auto' });
+  await settings.configure({ providerId: ACCEL_ID, language: 'zh' });
   assert.equal(source.getSnapshot().catalog.selection.language, 'zh');
   assert.deepEqual(activation.hooks.speechReadiness.getSnapshot(), source.getSnapshot());
   assert.equal(changes, 2);
   off(); assert.equal(host.listeners.size, 0);
   await assert.rejects(settings.configure({ providerId: 'deepseek-asr' }));
+  await assert.rejects(settings.configure({ providerId: 'sensevoice-local' }));
   await assert.rejects(settings.configure({ language: 'fr' }));
   const signal = new AbortController().signal;
   assert.equal(await composer.transcribe(request, signal), voice);
@@ -70,12 +71,14 @@ test('reject cancelled, missing, disconnected, unprepared, spoofed or stale clou
   const composer = localVoiceActions(host.actions, voicePreferences());
   const signal = new AbortController().signal;
   assert.equal((await composer.transcribe(request, AbortSignal.abort())).ok, false);
-  for (const providerId of [undefined, 'auto', 'deepseek-asr']) {
+  for (const providerId of [undefined, 'auto', 'deepseek-asr', 'sensevoice-local']) {
     assert.equal((await composer.transcribe({ ...request, providerId }, signal)).ok, false);
   }
   for (const snapshot of [{ ...ready, connected: false }, { connected: true, catalog: null },
-    ...[[], [{ ...catalog.providers[0], location: 'cloud' }], [{ ...catalog.providers[0], id: 'other-local' }],
-      ...['unprepared', 'failed', 'unavailable', 'checking', 'loading'].map(phase => [{ ...catalog.providers[0], preparation: { phase } }])]
+    ...[null, [], [null], [{ ...catalog.providers[0], location: 'cloud' }], [{ ...catalog.providers[0], id: 'other-local' }],
+      [{ ...catalog.providers[0], location: 'cloud' }, ...catalog.providers],
+      [{ ...catalog.providers[0], preparation: null }], [{ ...catalog.providers[0], languages: null }],
+      ...['unprepared', 'failed', 'unavailable', 'checking', 'loading', 'standby', 'waking'].map(phase => [{ ...catalog.providers[0], preparation: { phase } }])]
       .map(providers => ({ connected: true, catalog: { ...catalog, providers } }))]) {
     host.readiness = snapshot;
     assert.equal(providerFor(composer.hooks.speechReadiness.getSnapshot()), null);
@@ -84,18 +87,19 @@ test('reject cancelled, missing, disconnected, unprepared, spoofed or stale clou
   assert.deepEqual(host.calls, []);
 });
 
-test('only ready, standby or waking SenseVoice can transcribe, including in automatic mode', async () => {
+test('automatic mode accepts only the ready GPU provider for every supported language', async () => {
   const host = staleHost();
   const actions = localVoiceActions(host.actions, voicePreferences());
   await actions.configure({ providerId: 'auto' });
-  for (const phase of ['ready', 'standby', 'waking']) {
-    const local = { ...catalog.providers[0], preparation: { phase } };
+  for (const language of ['auto', 'zh', 'en']) {
+    const local = catalog.providers[0];
     host.readiness = { ...ready, catalog: { ...catalog, providers: [local] } };
     const snapshot = actions.hooks.speechReadiness.getSnapshot();
     assert.equal(providerFor(snapshot), local);
-    assert.equal(await actions.transcribe({ ...request, providerId: snapshot.catalog.selection.providerId }, new AbortController().signal), voice);
+    assert.equal(await actions.transcribe({ ...request, language, providerId: snapshot.catalog.selection.providerId }, new AbortController().signal), voice);
   }
-  assert.deepEqual(host.calls.map(({ input }) => input.providerId), Array(3).fill('sensevoice-local'));
+  assert.deepEqual(host.calls.map(({ input }) => input.providerId), Array(3).fill(ACCEL_ID));
+  assert.deepEqual(host.calls.map(({ input }) => input.language), ['auto', 'zh', 'en']);
 });
 
 test('cloud failures never offer account or provider actions; preserve other official feedback', async () => {
@@ -112,15 +116,21 @@ test('cloud failures never offer account or provider actions; preserve other off
     host.result = { ok: false, error: { code: 'speech/transcription-failed', details: { code } } };
     assert.equal(await composer.transcribe(request, signal), host.result);
   }
+  host.result = { ok: false, error: { code: 'speech/invalid-audio' } };
+  assert.equal((await composer.transcribe(request, signal)).error.details.code, 'invalid-audio');
+  host.actions.transcribe = async () => { throw Error('private'); };
+  assert.equal((await composer.transcribe(request, signal)).error.details.code, 'service-error');
 });
 
 test('the inline HTTPS hint applies only to unavailable capture in an insecure context', () => {
   const original = key => `official:${key}`, tr = key => `local:${key}`;
   for (const secure of [true, false]) {
     const t = localVoiceText(original, tr, secure);
-    for (const key of ['start', 'requesting', 'recording', 'stop', 'cancel', 'retryRecording', 'permission', 'deviceMissing', 'interrupted']) {
+    for (const key of ['requesting', 'recording', 'stop', 'cancel', 'retryRecording', 'permission', 'deviceMissing', 'interrupted']) {
       assert.equal(t(key), original(key));
     }
+    assert.equal(t('start'), tr('startGpu'));
+    assert.equal(t('local'), tr('localOnly'));
     assert.equal(t('unavailable'), secure ? original('unavailable') : tr('https'));
     assert.equal(t('failure.service-error'), tr('service'));
     assert.equal(t('providerAuto'), tr('autoLocal'));
@@ -128,7 +138,7 @@ test('the inline HTTPS hint applies only to unavailable capture in an insecure c
   }
 });
 
-test('follow the exact official slot across enable/disable cycles; preserve unrelated entries', () => {
+test('follow the exact official slot across enable/disable cycles; preserve unrelated entries', async () => {
   const entries = new Set(), listeners = new Set();
   const slots = {
     inject: (_, init) => init(), entries: () => [...entries],
@@ -145,11 +155,29 @@ test('follow the exact official slot across enable/disable cycles; preserve unre
   entries.add(official); changed(); changed();
   assert.equal(entries.size, 4);
   const [active, blocked] = [...entries].filter(item => item.priority < 0).sort((a, b) => a.priority - b.priority);
-  assert.equal(active.inject().hooks.speechReadiness.getSnapshot().catalog.selection.providerId, 'sensevoice-local');
+  const actions = active.inject(), signal = new AbortController().signal;
+  assert.equal(actions.hooks.speechReadiness.getSnapshot().catalog.selection.providerId, ACCEL_ID);
   assert.equal(blocked.inject, undefined);
   assert.match(blocked.registrant, /local-guard/);
-  entries.delete(official); changed(); assert.equal(entries.size, 1);
-  entries.add(official); changed(); unload();
+  const pending = actions.transcribe(request, signal);
+  entries.delete(official);
+  // Before DSH's batched notification: drop the old result and refuse a new request.
+  assert.equal((await pending).ok, false);
+  assert.equal((await actions.transcribe(request, signal)).ok, false);
+  changed(); assert.equal(entries.size, 1);
+  const incompatible = { ...official, inject: undefined };
+  entries.add(incompatible); changed();
+  assert.equal(entries.size, 3);
+  assert.match([...entries].find(item => item.priority < 0).registrant, /local-guard/);
+  entries.delete(incompatible); entries.add(official); changed();
+  const replacement = [...entries].find(item => item.priority === active.priority).inject();
+  assert.equal((await actions.transcribe(request, signal)).ok, false);
+  assert.equal(await replacement.transcribe(request, signal), voice);
+  const [lateNotification] = listeners;
+  unload(); lateNotification();
+  assert.equal((await replacement.transcribe(request, signal)).ok, false);
+  await assert.rejects(replacement.configure({ language: 'en' }));
+  assert.equal(host.calls.length, 2);
   assert.equal(entries.size, 2); assert.ok(entries.has(official));
   assert.equal(listeners.size, 0);
 });
@@ -159,7 +187,7 @@ test('follow the exact official slot across enable/disable cycles; preserve unre
 function loadClient(js) {
   let registration;
   const loader = { load(value) { registration = value; } };
-  runInNewContext(js, { window: { __ModuleLoader__: loader }, AbortController }, { timeout: 1000 });
+  runInNewContext(js, { window: { __ModuleLoader__: loader }, AbortController, queueMicrotask }, { timeout: 1000 });
   return registration.factory(id => {
     if (id === '@deepseek-ai/dsh-client-store') return {
       createSnapshotStore(value) {
@@ -170,44 +198,70 @@ function loadClient(js) {
   });
 }
 
+test('standalone bundle waits without claiming other controls, then releases all subscriptions', async () => {
+  const compat = loadClient(await read('client.js'));
+  const cleanup = [], subscriptions = new Set();
+  let locale;
+  compat.apply({
+    effect(init) { cleanup.push(init()); },
+    locale: { register(ns) { locale = ns; return () => { locale = undefined; }; }, bind: () => key => key },
+    slots: {
+      inject(_, init) { cleanup.push(init()); },
+      entries: () => [{ module: 'another-implementation', locale: 'voice-input' }],
+      subscribe(name) { subscriptions.add(name); return () => subscriptions.delete(name); },
+      register: () => assert.fail('no official voice entry'),
+    },
+  });
+  assert.equal(locale, 'local-voice-input-compat');
+  assert.deepEqual([...subscriptions], [activity, 'plugins.bundle.config', 'plugins.bundle.activation']);
+  for (const off of cleanup.reverse()) off();
+  assert.equal(locale, undefined);
+  assert.equal(subscriptions.size, 0);
+});
+
 test('the built client keeps the installed DSH recording factory and device actions on all three slots',
   { skip: !process.env.DSH_INSTALL_DIR }, async t => {
     const require = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`);
     const vendor = loadClient(await readFile(require.resolve(`${officialPackage}/client`), 'utf8'));
     const compat = loadClient(await read('client.js'));
+    const { SlotCore } = loadClient(await readFile(require.resolve('@deepseek-ai/dsh-client-ui-slots/client'), 'utf8'));
+    const slots = new SlotCore();
+    const surfaces = [activity, 'plugins.bundle.config', 'plugins.bundle.activation'];
+    const removeRoot = slots.register({ name: 'root', children: {
+      [activity]: { kind: 'single', scope: 'session' },
+      'plugins.bundle.config': { kind: 'keyed', scope: 'root' },
+      'plugins.bundle.activation': { kind: 'keyed', scope: 'root' },
+    } }, () => null);
     const noop = () => {};
-    const entries = [];
-    const ctx = {
+    const context = module => ({
       remote: {
         $mount: () => noop,
         $stream: () => ({ async *[Symbol.asyncIterator]() {}, dispose: noop }),
       },
       inject(names, init) {
-        if (names.includes('remote.speech')) init(ctx);
+        // The shipped voice UI uses the new associate separator in 0.4.
+        if (names.includes('remote:speech') || names.includes('remote.speech')) init(this);
         return { dispose: noop };
       },
       locale: { register: () => noop, bind: () => noop },
       effect(init) { t.after(init()); },
       slots: {
-        inject(_, init) { t.after(init()); },
-        entries: name => entries.filter(entry => entry.options.name === name),
-        subscribe: () => noop,
-        register(options, component) {
-          const entry = { module: officialPackage, options, component, locale: options.locale, inject: options.inject };
-          entries.push(entry);
-          return () => entries.splice(entries.indexOf(entry), 1);
-        },
+        inject(name, init) { assert.ok(slots.spec(name)); t.after(init()); },
+        entries: name => slots.entries(name),
+        subscribe: (name, fn) => slots.subscribe(name, fn),
+        register: (options, component) => slots.register({ ...options, module }, component),
       },
-    };
-    t.after(await vendor.apply(ctx));
-    assert.deepEqual(entries.map(entry => entry.options.name), [activity, 'plugins.bundle.config', 'plugins.bundle.activation']);
-    compat.apply(ctx);
-    for (const name of [activity, 'plugins.bundle.config', 'plugins.bundle.activation']) {
-      const matches = ctx.slots.entries(name).sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0));
+    });
+    t.after(await vendor.apply(context(officialPackage)));
+    for (const name of surfaces) assert.equal(slots.entries(name).length, 1);
+    compat.apply(context(JSON.parse(await read('package.json')).name));
+    for (const name of surfaces) {
+      const matches = slots.entries(name);
       assert.equal(matches.length, 3);
       const [active, guard, official] = matches;
+      assert.equal(slots.entriesOfSlot(name)[0], active);
       assert.equal(active.options.key, official.options.key);
-      assert.match(guard.options.registrant, /local-guard/);
+      assert.match(guard.registrant, /local-guard/);
       assert.equal(guard.inject, undefined);
       if (name === 'plugins.bundle.activation') assert.equal(active.component, official.component);
       const restricted = active.inject(), original = official.inject();
@@ -222,25 +276,59 @@ test('the built client keeps the installed DSH recording factory and device acti
       const capture = restricted.createRecording();
       await assert.rejects(capture.start(), { name: 'RecordingError', kind: 'unavailable' });
       await capture.dispose();
+      slots.reportEntryError(name, active, Error('render failure'), { abdicate: true });
+      assert.equal(slots.entriesOfSlot(name)[0], guard);
     }
+    removeRoot();
+    for (const name of surfaces) assert.equal(slots.entries(name).length, 0);
   });
 
-test('the installed DSH composer disables cloud speech and restricts automatic selection', { skip: !process.env.DSH_INSTALL_DIR }, () => {
+test('the installed DSH composer disables CPU and cloud, pinning both default and automatic routes', { skip: !process.env.DSH_INSTALL_DIR }, async t => {
   const require = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`);
   const { composeEntries, loadOverlayPatches } = require('@deepseek-ai/dsh-app-boot');
+  const { interpolate } = require('@deepseek-ai/cordis-plugin-loader');
   const base = require.resolve('@deepseek-ai/dsh-experimental-voice-input-bundle/cordis.patch.yml');
   const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url));
   const rows = composeEntries([loadOverlayPatches('dsh', base), loadOverlayPatches('dsh', patch)]);
   const row = id => rows.find(item => item.id === id);
   assert.equal(row('speech-to-text-deepseek').disabled, true);
-  assert.equal(row('speech-to-text').config.defaultProvider, 'sensevoice-local');
-  assert.deepEqual(row('speech-to-text').config.autoOrder, ['sensevoice-local']);
+  assert.equal(row('speech-to-text').config.defaultProvider, ACCEL_ID);
+  assert.deepEqual(row('speech-to-text').config.autoOrder, [ACCEL_ID]);
   assert.ok(row('speech-to-text-sensevoice').config.dataRoot);
-  assert.ok(!row('speech-to-text-sensevoice').disabled);
+  // Our override is unconditional even if the upstream bundle uses a platform check.
+  const disabled = row('speech-to-text-sensevoice').disabled ?? false;
+  const disabledOn = (platform, arch) => interpolate({ process: { platform, arch } }, disabled);
+  assert.equal(disabledOn('linux', 'arm64'), true);
+  assert.equal(disabledOn('win32', 'arm64'), true);
+
+  // Exercise the shipped resolver with a local test double; never start a model or a network adapter.
+  const { Context } = require('@deepseek-ai/cordis');
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  for (const defaultProvider of [ACCEL_ID, 'auto']) {
+    const fiber = await root.plugin(require(row('speech-to-text').name).default, { ...row('speech-to-text').config, defaultProvider });
+    const service = root.speechToText;
+    const input = { audio: new Uint8Array() };
+    assert.throws(() => service.resolve(input));
+    const unregister = service.register({ info: catalog.providers[0], transcribe: async () => voice.value });
+    const pinned = service.resolve(input);
+    assert.equal(pinned.provider.info.id, request.providerId);
+    assert.throws(() => service.resolve({ ...input, providerId: 'sensevoice-local' }));
+    assert.throws(() => service.resolve({ ...input, providerId: 'deepseek-asr' }));
+    assert.equal(await service.transcribe(pinned, new AbortController().signal), voice.value);
+    await unregister();
+    await assert.rejects(service.transcribe(pinned, new AbortController().signal));
+    assert.throws(() => service.resolve(input));
+    await fiber.dispose();
+  }
 });
 
 test('ship matching translations, only the official recorder, and no bridge, picker or overlay', async () => {
   const manifest = JSON.parse(await read('package.json'));
+  const patch = await read('cordis.patch.yml');
+  assert.ok(patch.includes(`defaultProvider: ${ACCEL_ID}\n    autoOrder: [${ACCEL_ID}]`));
+  assert.match(patch, /- id: speech-to-text-sensevoice\s+name: '@deepseek-ai\/dsh-experimental-speech-to-text-sensevoice'\s+disabled: true/);
+  assert.match(patch, /- id: speech-to-text-deepseek\s+name: '@deepseek-ai\/dsh-speech-to-text-deepseek'\s+disabled: true/);
   const en = JSON.parse(await read('locale/en.json')), zh = JSON.parse(await read('locale/zh.json'));
   assert.deepEqual(Object.keys(en.ui).sort(), Object.keys(zh.ui).sort());
   const js = await read('client.js');
