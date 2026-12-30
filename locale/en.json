@@ -1,13 +1,14 @@
 {
   "meta": {
     "title": "Voice input compatibility (local only)",
-    "description": "Requires Voice input and an authorized SenseVoice Vulkan GPU worker on the DSH host. All recordings use this worker. Recognition stops if the GPU is unavailable. Use trusted HTTPS for remote access. Disabling this bundle restores previous routing, which may use the cloud."
+    "description": "Keep the official recorder and allow only the DSH host GPU. Enable Voice input and separately install Local speech recognition (SenseVoice Vulkan). This helper no longer provides a recognizer. Missing GPU service stops dictation. Use trusted HTTPS remotely. Disabling all local voice bundles may restore cloud recognition."
   },
   "ui": {
     "https": "Use trusted HTTPS to enable the microphone.",
+    "notReady": "Voice input isn’t ready. Check the host connection and try again shortly. If the problem persists, check the local recognizer in Voice input settings.",
     "service": "GPU transcription failed. Record again. If it persists, check host authorization, memory and Vulkan.",
-    "missing": "SenseVoice GPU is unavailable. Check the host connection and GPU authorization, then reload Voice input compatibility.",
-    "blocked": "Local dictation failed. Restart DSH.",
+    "missing": "GPU recognizer unavailable. In Plugins, install and enable Local speech recognition (SenseVoice Vulkan). Check host authorization, then reload that plugin.",
+    "blocked": "Recorder unavailable. Check Voice input and Voice input compatibility.",
     "dictateLocal": "Dictate · DSH host GPU",
     "startGpu": "Start recording (DSH host GPU)",
     "localOnly": "Every recording uses the DSH host’s Vulkan GPU. There is no CPU or cloud fallback. Language changes apply to this page only.",

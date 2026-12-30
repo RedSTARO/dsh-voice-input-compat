@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+import { apply } from '../index.js';
 import { ACCEL_ID, ACCEL_NAME, providerFor, localVoiceActions, voicePreferences } from '../src/flow.js';
 import { followVoice, localVoiceText } from '../src/plugin.js';
 
@@ -102,6 +103,23 @@ test('automatic mode accepts only the ready GPU provider for every supported lan
   assert.deepEqual(host.calls.map(({ input }) => input.language), ['auto', 'zh', 'en']);
 });
 
+test('a removed, mismatched or duplicated GPU never sends a recording even in automatic mode', async () => {
+  const host = staleHost();
+  const actions = localVoiceActions(host.actions, voicePreferences());
+  await actions.configure({ providerId: 'auto' });
+  const gpu = catalog.providers[0];
+  const signal = new AbortController().signal;
+  const cpu = { ...gpu, id: 'sensevoice-local' }, cloud = { ...gpu, id: 'deepseek-asr', location: 'cloud' };
+  for (const extra of [[], [gpu, gpu], [{ ...gpu, name: 'other' }], [{ ...gpu, languages: ['auto', 'en'] }]]) {
+    host.readiness = { ...ready, catalog: { ...catalog, providers: [cpu, cloud, ...extra] } };
+    assert.equal((await actions.transcribe(request, signal)).ok, false);
+  }
+  assert.deepEqual(host.calls, []);
+  host.readiness = ready;
+  assert.equal(await actions.transcribe(request, signal), voice);
+  assert.equal(host.calls.length, 1);
+});
+
 test('cloud failures never offer account or provider actions; preserve other official feedback', async () => {
   const host = staleHost();
   const composer = localVoiceActions(host.actions, voicePreferences());
@@ -132,6 +150,7 @@ test('the inline HTTPS hint applies only to unavailable capture in an insecure c
     assert.equal(t('start'), tr('startGpu'));
     assert.equal(t('local'), tr('localOnly'));
     assert.equal(t('unavailable'), secure ? original('unavailable') : tr('https'));
+    assert.equal(t('setupPrompt.unavailableBody'), secure ? tr('notReady') : original('setupPrompt.unavailableBody'));
     assert.equal(t('failure.service-error'), tr('service'));
     assert.equal(t('providerAuto'), tr('autoLocal'));
     assert.equal(t('selection.autoHelp'), tr('autoHelp'));
@@ -306,7 +325,7 @@ test('the installed DSH composer disables CPU and cloud, pinning both default an
   const root = new Context();
   t.after(() => root.fiber.dispose());
   for (const defaultProvider of [ACCEL_ID, 'auto']) {
-    const fiber = await root.plugin(require(row('speech-to-text').name).default, { ...row('speech-to-text').config, defaultProvider });
+    const fiber = await (root.use ?? root.plugin).call(root, require(row('speech-to-text').name).default, { ...row('speech-to-text').config, defaultProvider });
     const service = root.speechToText;
     const input = { audio: new Uint8Array() };
     assert.throws(() => service.resolve(input));
@@ -325,12 +344,19 @@ test('the installed DSH composer disables CPU and cloud, pinning both default an
 
 test('ship matching translations, only the official recorder, and no bridge, picker or overlay', async () => {
   const manifest = JSON.parse(await read('package.json'));
+  assert.equal(manifest.engines?.dsh, undefined);
+  assert.equal(manifest.peerDependencies, undefined);
+  // The UI row cannot register a second GPU provider even when both bundles load.
+  apply(new Proxy({}, { get: () => assert.fail('the UI bridge must not use host services') }));
   const patch = await read('cordis.patch.yml');
   assert.ok(patch.includes(`defaultProvider: ${ACCEL_ID}\n    autoOrder: [${ACCEL_ID}]`));
   assert.match(patch, /- id: speech-to-text-sensevoice\s+name: '@deepseek-ai\/dsh-experimental-speech-to-text-sensevoice'\s+disabled: true/);
   assert.match(patch, /- id: speech-to-text-deepseek\s+name: '@deepseek-ai\/dsh-speech-to-text-deepseek'\s+disabled: true/);
   const en = JSON.parse(await read('locale/en.json')), zh = JSON.parse(await read('locale/zh.json'));
   assert.deepEqual(Object.keys(en.ui).sort(), Object.keys(zh.ui).sort());
+  assert.match(zh.ui.missing, /安装并启用「本地语音识别/);
+  assert.match(en.ui.missing, /install and enable Local speech recognition/);
+  assert.doesNotMatch(zh.ui.notReady + en.ui.notReady, /安装|install/i);
   const js = await read('client.js');
   assert.ok(js.includes(JSON.stringify({ en: en.ui, zh: zh.ui })));
   assert.ok(js.includes(`id: ${JSON.stringify(manifest.name)}`));

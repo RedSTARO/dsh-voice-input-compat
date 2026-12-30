@@ -142,7 +142,8 @@ function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
     if (key === 'start') return tr('startGpu');
     if (key === 'dictate') return tr('dictateLocal');
     if (key === 'failure.service-error') return tr('service');
-    if (key === 'setupPrompt.unavailableBody' && secure !== false) return tr('missing');
+    // DSH uses this key even when the first provider snapshot has not arrived.
+    if (key === 'setupPrompt.unavailableBody' && secure !== false) return tr('notReady');
     if (key === 'local') return tr('localOnly');
     if (key === 'providerAuto') return tr('autoLocal');
     if (key === 'selection.autoHelp') return tr('autoHelp');
@@ -152,21 +153,33 @@ function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
 
 function voicePlugin(React, dictionaries) {
   const { createElement: h } = React;
+  // Only the two fallback messages are ours. Match the compact activity text
+  // in the composer and the neutral FailureNotice in bundle details.
+  const activity = {
+    flex: '1 1 auto', minWidth: 0, fontSize: 12, lineHeight: '18px', overflowWrap: 'anywhere',
+    color: 'var(--dsw-alias-label-secondary)',
+  };
+  const notice = {
+    ...activity, flex: 'none', margin: '12px 0', padding: '10px 12px', borderRadius: 'var(--dsw-radius-md, 12px)',
+    background: 'var(--dsw-alias-bg-module-platform)',
+  };
+  const failure = text => h('p', { role: 'alert', style: notice }, text);
   return {
     inject: ['slots', 'locale'],
     apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, dictionaries));
       const tr = ctx.locale.bind(NS);
       const preferences = voicePreferences();
-      const guard = ({ t }) => h('span', { role: 'alert' }, t('blocked'));
+      const guard = ({ t }) => failure(t('blocked'));
       const official = (Component, props) => h(Component, { ...props, t: localVoiceText(props.t, tr) });
 
-      followVoice(ctx.slots, 'conversation.input.activity', undefined, preferences, guard,
+      followVoice(ctx.slots, 'conversation.input.activity', undefined, preferences,
+        ({ t }) => h('span', { role: 'alert', style: activity }, t('blocked')),
         VoiceInput => props => official(VoiceInput, props));
       followVoice(ctx.slots, 'plugins.bundle.config', BUNDLE, preferences, guard,
         VoicePreparation => function LocalSettings(props) {
           const missing = props.useSpeechReadiness(state => state.connected && !!state.catalog && !state.catalog.providers.length);
-          if (missing) return h('p', { role: 'alert' }, tr('missing'));
+          if (missing) return failure(tr('missing'));
           return official(VoicePreparation, props);
         });
       followVoice(ctx.slots, 'plugins.bundle.activation', BUNDLE, preferences, guard);
@@ -174,6 +187,6 @@ function voicePlugin(React, dictionaries) {
   };
 }
 
-    return voicePlugin(require('react'), {"en":{"https":"Use trusted HTTPS to enable the microphone.","service":"GPU transcription failed. Record again. If it persists, check host authorization, memory and Vulkan.","missing":"SenseVoice GPU is unavailable. Check the host connection and GPU authorization, then reload Voice input compatibility.","blocked":"Local dictation failed. Restart DSH.","dictateLocal":"Dictate · DSH host GPU","startGpu":"Start recording (DSH host GPU)","localOnly":"Every recording uses the DSH host’s Vulkan GPU. There is no CPU or cloud fallback. Language changes apply to this page only.","autoLocal":"Automatic (host GPU only)","autoHelp":"Automatic mode also uses only SenseVoice on the DSH host GPU."},"zh":{"https":"请用可信 HTTPS 访问以启用麦克风。","service":"GPU 识别失败，请重新录音。若仍失败，请检查主机授权、内存和 Vulkan。","missing":"未连接到 DSH 主机的 SenseVoice GPU。请检查主机连接和 GPU 引擎授权，再重载语音兼容助手。","blocked":"本地听写异常，请重启 DSH。","dictateLocal":"听写 · DSH 主机 GPU","startGpu":"开始录音（DSH 主机 GPU）","localOnly":"所有录音只用 DSH 主机的 Vulkan GPU 识别。失败时不转至 CPU 或云端。语言更改仅在当前页面有效。","autoLocal":"自动（仅主机 GPU）","autoHelp":"自动模式也只用 DSH 主机的 SenseVoice GPU。"}});
+    return voicePlugin(require('react'), {"en":{"https":"Use trusted HTTPS to enable the microphone.","notReady":"Voice input isn’t ready. Check the host connection and try again shortly. If the problem persists, check the local recognizer in Voice input settings.","service":"GPU transcription failed. Record again. If it persists, check host authorization, memory and Vulkan.","missing":"GPU recognizer unavailable. In Plugins, install and enable Local speech recognition (SenseVoice Vulkan). Check host authorization, then reload that plugin.","blocked":"Recorder unavailable. Check Voice input and Voice input compatibility.","dictateLocal":"Dictate · DSH host GPU","startGpu":"Start recording (DSH host GPU)","localOnly":"Every recording uses the DSH host’s Vulkan GPU. There is no CPU or cloud fallback. Language changes apply to this page only.","autoLocal":"Automatic (host GPU only)","autoHelp":"Automatic mode also uses only SenseVoice on the DSH host GPU."},"zh":{"https":"请用可信 HTTPS 访问以启用麦克风。","notReady":"语音服务尚未就绪。请检查主机连接，稍后再试。若仍不可用，请到「语音输入」设置检查本地识别器。","service":"GPU 识别失败，请重新录音。若仍失败，请检查主机授权、内存和 Vulkan。","missing":"未找到可用的 GPU 识别器。请在「插件」中安装并启用「本地语音识别（SenseVoice Vulkan）」，检查主机授权后重载该插件。","blocked":"语音控件不可用，请检查「语音输入」和兼容助手。","dictateLocal":"听写 · DSH 主机 GPU","startGpu":"开始录音（DSH 主机 GPU）","localOnly":"所有录音只用 DSH 主机的 Vulkan GPU 识别。失败时不转至 CPU 或云端。语言更改仅在当前页面有效。","autoLocal":"自动（仅主机 GPU）","autoHelp":"自动模式也只用 DSH 主机的 SenseVoice GPU。"}});
   },
 });

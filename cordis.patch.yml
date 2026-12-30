@@ -1,8 +1,8 @@
 - insert:
     - id: local-voice-input-compat
       name: '@local/dsh-voice-input-compat'
-# Pin both default and automatic routing, including non-UI callers. An old
-# client explicitly requesting the stock CPU provider must fail closed too.
+# Keep these independent guards even with no provider installed. Removing the
+# recognizer must not silently re-enable the stock CPU or cloud providers.
 - id: speech-to-text
   name: '@deepseek-ai/dsh-experimental-speech-to-text'
   config:

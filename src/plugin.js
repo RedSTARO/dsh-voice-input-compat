@@ -49,7 +49,8 @@ export function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
     if (key === 'start') return tr('startGpu');
     if (key === 'dictate') return tr('dictateLocal');
     if (key === 'failure.service-error') return tr('service');
-    if (key === 'setupPrompt.unavailableBody' && secure !== false) return tr('missing');
+    // DSH uses this key even when the first provider snapshot has not arrived.
+    if (key === 'setupPrompt.unavailableBody' && secure !== false) return tr('notReady');
     if (key === 'local') return tr('localOnly');
     if (key === 'providerAuto') return tr('autoLocal');
     if (key === 'selection.autoHelp') return tr('autoHelp');
@@ -59,21 +60,33 @@ export function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
 
 export function voicePlugin(React, dictionaries) {
   const { createElement: h } = React;
+  // Only the two fallback messages are ours. Match the compact activity text
+  // in the composer and the neutral FailureNotice in bundle details.
+  const activity = {
+    flex: '1 1 auto', minWidth: 0, fontSize: 12, lineHeight: '18px', overflowWrap: 'anywhere',
+    color: 'var(--dsw-alias-label-secondary)',
+  };
+  const notice = {
+    ...activity, flex: 'none', margin: '12px 0', padding: '10px 12px', borderRadius: 'var(--dsw-radius-md, 12px)',
+    background: 'var(--dsw-alias-bg-module-platform)',
+  };
+  const failure = text => h('p', { role: 'alert', style: notice }, text);
   return {
     inject: ['slots', 'locale'],
     apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, dictionaries));
       const tr = ctx.locale.bind(NS);
       const preferences = voicePreferences();
-      const guard = ({ t }) => h('span', { role: 'alert' }, t('blocked'));
+      const guard = ({ t }) => failure(t('blocked'));
       const official = (Component, props) => h(Component, { ...props, t: localVoiceText(props.t, tr) });
 
-      followVoice(ctx.slots, 'conversation.input.activity', undefined, preferences, guard,
+      followVoice(ctx.slots, 'conversation.input.activity', undefined, preferences,
+        ({ t }) => h('span', { role: 'alert', style: activity }, t('blocked')),
         VoiceInput => props => official(VoiceInput, props));
       followVoice(ctx.slots, 'plugins.bundle.config', BUNDLE, preferences, guard,
         VoicePreparation => function LocalSettings(props) {
           const missing = props.useSpeechReadiness(state => state.connected && !!state.catalog && !state.catalog.providers.length);
-          if (missing) return h('p', { role: 'alert' }, tr('missing'));
+          if (missing) return failure(tr('missing'));
           return official(VoicePreparation, props);
         });
       followVoice(ctx.slots, 'plugins.bundle.activation', BUNDLE, preferences, guard);

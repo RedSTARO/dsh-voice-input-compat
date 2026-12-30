@@ -1,13 +1,13 @@
 {
   "name": "@local/dsh-voice-input-compat",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "Keep the built-in DSH Voice input recorder and transcribe exclusively with the DSH host's SenseVoice Vulkan GPU worker.",
-  "engines": { "dsh": "^0.3.0-rc.2 || 0.4.0-rc.1" },
+  "description": "Keep the official DSH Voice input controls and restrict them to a separately installed local SenseVoice Vulkan provider.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
