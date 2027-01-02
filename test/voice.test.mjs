@@ -8,7 +8,8 @@ import { apply } from '../index.js';
 import { ACCEL_ID, ACCEL_NAME, providerFor, localVoiceActions, voicePreferences } from '../src/flow.js';
 import { followVoice, localVoiceText } from '../src/plugin.js';
 
-const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
+const read = async path => (await readFile(new URL(`../${path}`, import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+const withDsh = process.env.DSH_INSTALL_DIR && (!/\.asar[\\/]/.test(process.env.DSH_INSTALL_DIR) || process.versions.electron);
 const officialPackage = '@deepseek-ai/dsh-experimental-client-ui-voice-input';
 const activity = 'conversation.input.activity';
 const catalog = {
@@ -103,6 +104,28 @@ test('automatic mode accepts only the ready GPU provider for every supported lan
   assert.deepEqual(host.calls.map(({ input }) => input.language), ['auto', 'zh', 'en']);
 });
 
+test('portable workers keep the pinned ID; duplicate IDs, changes during transcription and unknown names fail closed', async () => {
+  const host = staleHost();
+  const actions = localVoiceActions(host.actions, voicePreferences());
+  const signal = new AbortController().signal;
+  const select = providers => { host.readiness = { ...ready, catalog: { ...catalog, providers } }; };
+  await actions.configure({ providerId: 'auto' });
+  for (const name of ['Local ASR (offline CPU)', 'Local ASR (Metal GPU)', 'Local ASR (CUDA GPU)', 'Local ASR (DirectML)']) {
+    const local = { ...catalog.providers[0], name };
+    select([local]);
+    assert.equal(await actions.transcribe(request, signal), voice);
+    const pending = actions.transcribe(request, signal);
+    select(catalog.providers);
+    assert.equal((await pending).ok, false);
+    for (const providers of [[local, ...catalog.providers], [{ ...local, name: 'Other offline worker' }],
+      [{ ...local, id: 'sensevoice-local' }], [{ ...local, location: 'cloud' }]]) {
+      select(providers);
+      assert.equal((await actions.transcribe(request, signal)).ok, false);
+    }
+  }
+  assert.deepEqual(host.calls.map(({ input }) => input.providerId), Array(8).fill(ACCEL_ID));
+});
+
 test('a removed, mismatched or duplicated GPU never sends a recording even in automatic mode', async () => {
   const host = staleHost();
   const actions = localVoiceActions(host.actions, voicePreferences());
@@ -147,7 +170,7 @@ test('the inline HTTPS hint applies only to unavailable capture in an insecure c
     for (const key of ['requesting', 'recording', 'stop', 'cancel', 'retryRecording', 'permission', 'deviceMissing', 'interrupted']) {
       assert.equal(t(key), original(key));
     }
-    assert.equal(t('start'), tr('startGpu'));
+    assert.equal(t('start'), tr('startLocal'));
     assert.equal(t('local'), tr('localOnly'));
     assert.equal(t('unavailable'), secure ? original('unavailable') : tr('https'));
     assert.equal(t('setupPrompt.unavailableBody'), secure ? tr('notReady') : original('setupPrompt.unavailableBody'));
@@ -239,7 +262,7 @@ test('standalone bundle waits without claiming other controls, then releases all
 });
 
 test('the built client keeps the installed DSH recording factory and device actions on all three slots',
-  { skip: !process.env.DSH_INSTALL_DIR }, async t => {
+  { skip: !withDsh }, async t => {
     const require = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`);
     const vendor = loadClient(await readFile(require.resolve(`${officialPackage}/client`), 'utf8'));
     const compat = loadClient(await read('client.js'));
@@ -302,7 +325,7 @@ test('the built client keeps the installed DSH recording factory and device acti
     for (const name of surfaces) assert.equal(slots.entries(name).length, 0);
   });
 
-test('the installed DSH composer disables CPU and cloud, pinning both default and automatic routes', { skip: !process.env.DSH_INSTALL_DIR }, async t => {
+test('the installed DSH composer disables stock CPU and cloud, pinning both default and automatic routes', { skip: !withDsh }, async t => {
   const require = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`);
   const { composeEntries, loadOverlayPatches } = require('@deepseek-ai/dsh-app-boot');
   const { interpolate } = require('@deepseek-ai/cordis-plugin-loader');
@@ -317,8 +340,9 @@ test('the installed DSH composer disables CPU and cloud, pinning both default an
   // Our override is unconditional even if the upstream bundle uses a platform check.
   const disabled = row('speech-to-text-sensevoice').disabled ?? false;
   const disabledOn = (platform, arch) => interpolate({ process: { platform, arch } }, disabled);
-  assert.equal(disabledOn('linux', 'arm64'), true);
-  assert.equal(disabledOn('win32', 'arm64'), true);
+  for (const platform of ['linux', 'win32', 'darwin', 'android']) {
+    for (const arch of ['arm64', 'x64']) assert.equal(disabledOn(platform, arch), true);
+  }
 
   // Exercise the shipped resolver with a local test double; never start a model or a network adapter.
   const { Context } = require('@deepseek-ai/cordis');

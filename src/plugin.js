@@ -46,7 +46,7 @@ export function followVoice(slots, name, key, preferences, guard, wrap) {
 export function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
   return (key, args) => {
     if (key === 'unavailable' && secure === false) return tr('https');
-    if (key === 'start') return tr('startGpu');
+    if (key === 'start') return tr('startLocal');
     if (key === 'dictate') return tr('dictateLocal');
     if (key === 'failure.service-error') return tr('service');
     // DSH uses this key even when the first provider snapshot has not arrived.

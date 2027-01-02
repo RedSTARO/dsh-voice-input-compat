@@ -1,12 +1,16 @@
 export const ACCEL_ID = 'local-voice-input-compat-sensevoice-vulkan';
 export const ACCEL_NAME = 'SenseVoiceSmall (Vulkan GPU)';
+// The host registers exactly one pinned worker. Keep the original route ID
+// and allow only its known labels, never a generic 'host-local' provider.
+const workerNames = new Set([ACCEL_NAME, 'Local ASR (Metal GPU)', 'Local ASR (CUDA GPU)',
+  'Local ASR (DirectML)', 'Local ASR (offline CPU)']);
 
 function localProvider(catalog) {
   // The remote pins by id alone. Do not dispatch if that id is ambiguous.
   if (!Array.isArray(catalog?.providers)) return;
   const matches = catalog.providers.filter(item => item?.id === ACCEL_ID);
   const provider = matches[0];
-  if (matches.length === 1 && provider.name === ACCEL_NAME && provider.location === 'host-local'
+  if (matches.length === 1 && workerNames.has(provider.name) && provider.location === 'host-local'
       && Array.isArray(provider.languages) && provider.languages.includes('auto')
       && provider.preparation?.phase === 'ready') return provider;
 }
@@ -55,12 +59,13 @@ export function localVoiceActions(actions, preferences, isCurrent = () => true) 
       preferences.set(patch);
     },
     transcribe: async (request, signal) => {
-      if (!isCurrent() || request?.providerId !== ACCEL_ID || signal?.aborted !== false
-        || !providerFor(getSnapshot())?.languages.includes(request.language ?? 'auto')) return localFailure();
+      if (!isCurrent() || request?.providerId !== ACCEL_ID || signal?.aborted !== false) return localFailure();
+      const provider = providerFor(getSnapshot());
+      if (!provider?.languages.includes(request.language ?? 'auto')) return localFailure();
       let result;
       try { result = await actions.transcribe({ ...request, providerId: ACCEL_ID }, signal); }
       catch { return localFailure(); }
-      if (!isCurrent() || signal.aborted) return localFailure();
+      if (!isCurrent() || signal.aborted || providerFor(getSnapshot())?.name !== provider.name) return localFailure();
       if (!result?.ok && result?.error?.code === 'speech/invalid-audio') return localFailure('invalid-audio');
       // Unclassified errors and provider switching guidance are not actionable here.
       if (!result?.ok && (result?.error?.code !== 'speech/transcription-failed'

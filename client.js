@@ -4,13 +4,17 @@ window.__ModuleLoader__.load({
   factory(require) {
 const ACCEL_ID = 'local-voice-input-compat-sensevoice-vulkan';
 const ACCEL_NAME = 'SenseVoiceSmall (Vulkan GPU)';
+// The host registers exactly one pinned worker. Keep the original route ID
+// and allow only its known labels, never a generic 'host-local' provider.
+const workerNames = new Set([ACCEL_NAME, 'Local ASR (Metal GPU)', 'Local ASR (CUDA GPU)',
+  'Local ASR (DirectML)', 'Local ASR (offline CPU)']);
 
 function localProvider(catalog) {
   // The remote pins by id alone. Do not dispatch if that id is ambiguous.
   if (!Array.isArray(catalog?.providers)) return;
   const matches = catalog.providers.filter(item => item?.id === ACCEL_ID);
   const provider = matches[0];
-  if (matches.length === 1 && provider.name === ACCEL_NAME && provider.location === 'host-local'
+  if (matches.length === 1 && workerNames.has(provider.name) && provider.location === 'host-local'
       && Array.isArray(provider.languages) && provider.languages.includes('auto')
       && provider.preparation?.phase === 'ready') return provider;
 }
@@ -59,12 +63,13 @@ function localVoiceActions(actions, preferences, isCurrent = () => true) {
       preferences.set(patch);
     },
     transcribe: async (request, signal) => {
-      if (!isCurrent() || request?.providerId !== ACCEL_ID || signal?.aborted !== false
-        || !providerFor(getSnapshot())?.languages.includes(request.language ?? 'auto')) return localFailure();
+      if (!isCurrent() || request?.providerId !== ACCEL_ID || signal?.aborted !== false) return localFailure();
+      const provider = providerFor(getSnapshot());
+      if (!provider?.languages.includes(request.language ?? 'auto')) return localFailure();
       let result;
       try { result = await actions.transcribe({ ...request, providerId: ACCEL_ID }, signal); }
       catch { return localFailure(); }
-      if (!isCurrent() || signal.aborted) return localFailure();
+      if (!isCurrent() || signal.aborted || providerFor(getSnapshot())?.name !== provider.name) return localFailure();
       if (!result?.ok && result?.error?.code === 'speech/invalid-audio') return localFailure('invalid-audio');
       // Unclassified errors and provider switching guidance are not actionable here.
       if (!result?.ok && (result?.error?.code !== 'speech/transcription-failed'
@@ -139,7 +144,7 @@ function followVoice(slots, name, key, preferences, guard, wrap) {
 function localVoiceText(t, tr, secure = globalThis.isSecureContext) {
   return (key, args) => {
     if (key === 'unavailable' && secure === false) return tr('https');
-    if (key === 'start') return tr('startGpu');
+    if (key === 'start') return tr('startLocal');
     if (key === 'dictate') return tr('dictateLocal');
     if (key === 'failure.service-error') return tr('service');
     // DSH uses this key even when the first provider snapshot has not arrived.
@@ -187,6 +192,6 @@ function voicePlugin(React, dictionaries) {
   };
 }
 
-    return voicePlugin(require('react'), {"en":{"https":"Use trusted HTTPS to enable the microphone.","notReady":"Voice input isn’t ready. Check the host connection and try again shortly. If the problem persists, check the local recognizer in Voice input settings.","service":"GPU transcription failed. Record again. If it persists, check host authorization, memory and Vulkan.","missing":"GPU recognizer unavailable. In Plugins, install and enable Local speech recognition (SenseVoice Vulkan). Check host authorization, then reload that plugin.","blocked":"Recorder unavailable. Check Voice input and Voice input compatibility.","dictateLocal":"Dictate · DSH host GPU","startGpu":"Start recording (DSH host GPU)","localOnly":"Every recording uses the DSH host’s Vulkan GPU. There is no CPU or cloud fallback. Language changes apply to this page only.","autoLocal":"Automatic (host GPU only)","autoHelp":"Automatic mode also uses only SenseVoice on the DSH host GPU."},"zh":{"https":"请用可信 HTTPS 访问以启用麦克风。","notReady":"语音服务尚未就绪。请检查主机连接，稍后再试。若仍不可用，请到「语音输入」设置检查本地识别器。","service":"GPU 识别失败，请重新录音。若仍失败，请检查主机授权、内存和 Vulkan。","missing":"未找到可用的 GPU 识别器。请在「插件」中安装并启用「本地语音识别（SenseVoice Vulkan）」，检查主机授权后重载该插件。","blocked":"语音控件不可用，请检查「语音输入」和兼容助手。","dictateLocal":"听写 · DSH 主机 GPU","startGpu":"开始录音（DSH 主机 GPU）","localOnly":"所有录音只用 DSH 主机的 Vulkan GPU 识别。失败时不转至 CPU 或云端。语言更改仅在当前页面有效。","autoLocal":"自动（仅主机 GPU）","autoHelp":"自动模式也只用 DSH 主机的 SenseVoice GPU。"}});
+    return voicePlugin(require('react'), {"en":{"https":"Use trusted HTTPS to enable the microphone.","notReady":"Voice input isn’t ready. Check the host connection and try again shortly. If the problem persists, check the local recognizer in Voice input settings.","service":"Offline transcription failed. Check host authorization, available memory and the recognizer, then record again.","missing":"Offline recognizer unavailable. In Plugins, install and enable Local speech recognition. Check host authorization, then reload that plugin.","blocked":"Recorder unavailable. Check Voice input and Voice input compatibility.","dictateLocal":"Dictate · Offline on DSH host","startLocal":"Start recording (offline on DSH host)","localOnly":"Recordings go only to the DSH host’s authorized offline recognizer. There is no retry on another engine or in the cloud. Language changes apply to this page only.","autoLocal":"Automatic (offline on host only)","autoHelp":"Automatic mode also uses only the authorized offline recognizer on the DSH host."},"zh":{"https":"请用可信 HTTPS 访问以启用麦克风。","notReady":"语音服务尚未就绪。请检查主机连接，稍后再试。若仍不可用，请到「语音输入」设置检查本地识别器。","service":"离线识别失败。请检查主机授权、可用内存和识别引擎，再重新录音。","missing":"未找到可用的离线识别器。请在「插件」中安装并启用「本地语音识别」，检查主机授权后重载该插件。","blocked":"语音控件不可用，请检查「语音输入」和兼容助手。","dictateLocal":"听写 · DSH 主机离线识别","startLocal":"开始录音（DSH 主机离线识别）","localOnly":"录音只发往 DSH 主机，由已授权的离线引擎识别。失败时不切换引擎或转至云端。语言更改仅在当前页面有效。","autoLocal":"自动（仅主机离线识别）","autoHelp":"自动模式也只用 DSH 主机上已授权的离线识别器。"}});
   },
 });

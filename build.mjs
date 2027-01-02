@@ -1,7 +1,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
-const read = path => readFile(new URL(path, import.meta.url), 'utf8');
+const read = async path => (await readFile(new URL(path, import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
 const { name } = JSON.parse(await read('package.json'));
 const dictionaries = {};
 for (const language of ['en', 'zh']) dictionaries[language] = JSON.parse(await read(`locale/${language}.json`)).ui;
